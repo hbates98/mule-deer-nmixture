@@ -1,0 +1,108 @@
+model {
+  # -------------------------
+  # Hyperpriors (hierarchical pooling)
+  # -------------------------
+  alpha0 ~ dnorm(0, 0.1)             # global intercept (log-scale)
+  
+  # CLASS OFFSETS
+  alpha_class[1] ~ dnorm(0, 0.1)     # Juveniles
+  alpha_class[2] ~ dnorm(0, 0.1)     # Adults
+
+  # SEASON OFFSETS
+  alpha_season[1] ~ dnorm(0, 0.1)    # Spring
+  alpha_season[2] ~ dnorm(0, 0.1)    # Fall
+
+  # SEASON EFFECTS: Class-specific
+  # Class x season interaction: seasonal effects can differ between classes
+  for (c in 1:2) {
+    for (s in 1:nSeasons) {
+      delta_class_season[c,s] ~ dnorm(0, 0.5)    # sd=1.41; moderately informative
+    }
+  }
+  
+  # YEAR EFFECTS: Random & class-specific
+  
+  # Year effect (random effect) shared across classes
+  sigma_year ~ dnorm(0, pow(1, -2)) T(0,)   # Half-Normal(0, 1) standard deviation
+  tau_year <- pow(sigma_year, -2)          # precision
+  for (t in 1:nYears) {
+    eta_year[t] ~ dnorm(0, tau_year)   # shared across classes
+  }
+
+  # Class-specific residual year effects: allows classes to respond differently
+  sigma_year_res ~ dnorm(0, pow(0.5, -2)) T(0,) # Half-Normal(0, 0.5)
+  tau_year_res <- pow(sigma_year_res, -2)   # precision
+  for (c in 1:2) {
+    for (t in 1:nYears) {
+      eta_year_res[c,t] ~ dnorm(0, tau_year_res)
+    }
+  }
+
+  # SITE EFFECTS: Random
+  
+  # Site random effects (shared across classes and seasons)
+  sigma_site ~ dnorm(0, pow(3, -2)) T(0,)   # Half-Normal(0, 3)
+  tau_site <- pow(sigma_site, -2)
+  for (j in 1:nSites) {
+    u_site[j] ~ dnorm(0, tau_site)
+  }
+
+  # DETECTION PROBABILITY PRIORS
+  
+  # Detection hierarchies (season- and class-specific; on logit scale)
+  for (c in 1:2) {
+    for (s in 1:nSeasons) {
+      beta_p[c,s] ~ dnorm(-1.73, 1)  # prior for logit detection
+    }
+  }
+
+  # -------------------------
+  # Process: latent abundance (closed per year-season)
+  # -------------------------
+  for (j in 1:nSites) {
+    for (t in 1:nYears) {
+      for (s in 1:nSeasons) {
+        for (c in 1:2) {
+          # Linear predictor on log scale:
+          # global + class + season + interaction + shared year + residual class-year + site
+          log_lambda[j,t,s,c] <- alpha0 +
+                                 alpha_class[c] +
+                                 alpha_season[s] +
+                                 delta_class_season[c,s] +
+                                 eta_year[t] +
+                                 eta_year_res[c,t] +
+                                 u_site[j]
+
+          lambda[j,t,s,c] <- exp(log_lambda[j,t,s,c])
+
+          # Poisson site-level abundance for each class
+          N[j,t,s,c] ~ dpois(lambda[j,t,s,c])
+
+          # -------------------------
+          # Observation model: loop through replicates to estimate detection probability
+          # -------------------------
+          for (k in 1:nReps) {
+            logit_p[j,t,s,c,k] <- beta_p[c,s]
+            p_obs[j,t,s,c,k] <- ilogit(logit_p[j,t,s,c,k])  # detection probability
+            # Each replicate survey is a binomial draw from latent abund:
+            n_obs[j,t,s,c,k] ~ dbin(p_obs[j,t,s,c,k], N[j,t,s,c]) # binomial detection
+          }
+        }
+      }
+    }
+  }
+
+  # -------------------------
+  # Derived quantities: totals and ratios per year-season
+  # -------------------------
+  for (t in 1:nYears) {
+    for (s in 1:nSeasons) {
+      Jtotal[t,s] <- sum(N[,t,s,1])                 # Juvenile N
+      Atotal[t,s] <- sum(N[,t,s,2])                 # Adult N
+      Ratio[t,s] <- Jtotal[t,s] / Atotal[t,s]     # Ratio
+    }
+  }
+  for (t in 2:nYears) {
+    OS[t] <- (Ratio[t,1] / Ratio[t-1,2])        # Overwinter survival
+  }
+}
